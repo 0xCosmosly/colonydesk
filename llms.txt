@@ -1,5 +1,5 @@
 # ColonyDesk
-> Native macOS desktop app for colonist.io: a lightweight WKWebView window with Mac controls, menus, hotkeys, and a companion panel.
+> ColonyDesk is a native macOS app that runs colonist.io in its own window and adds Mac menus, hotkeys, turn alerts, and a companion panel.
 
 ## Docs
 - [README](https://github.com/0xCosmosly/colonydesk/blob/main/README.md): overview, install, usage, FAQ, and build steps

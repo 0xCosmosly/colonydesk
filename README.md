@@ -1,10 +1,12 @@
 # ColonyDesk
 
-Native macOS desktop app for colonist.io: a lightweight WKWebView window with Mac menus, hotkeys, and a companion panel.
+ColonyDesk is a native macOS app that runs colonist.io in its own window and adds Mac menus, hotkeys, turn alerts, and a companion panel.
 
 <img src="docs/screenshot.png" alt="ColonyDesk showing the colonist.io lobby with the companion panel open" width="620">
 
 ## What it does
+
+ColonyDesk adds several native desktop features to colonist.io:
 
 - **Dedicated game window:** Keeps colonist.io in one persistent session with back, forward, reload, and home toolbar buttons.
 - **Native menus:** View, Game, Window, and Help menus follow standard macOS placement, with checkmarks for active toggles.
@@ -61,7 +63,7 @@ This release is the standard with-ads app. It does not block Colonist's ads.
 No. It is an unofficial wrapper around colonist.io.
 
 **Does it record games or read game data?**
-No. It does not inspect WebSocket traffic, internal APIs, or private game data. It does not bundle ColonyHistorian.
+No. It does not inspect WebSocket traffic, internal APIs, or private game data.
 
 **Does it block ads?**
 No. The published app is the standard with-ads build and leaves Colonist's ads alone.
@@ -74,7 +76,7 @@ Yes. It uses a persistent WebKit session. **Sign Out / Clear Site Data** removes
 
 ## For AI agents
 
-- **What it is:** Native SwiftUI + AppKit macOS wrapper around a WKWebView for colonist.io. Built with Swift Package Manager.
+- **What it is:** ColonyDesk is a native SwiftUI + AppKit macOS wrapper around a WKWebView for colonist.io. It uses Swift Package Manager.
 - **Build:** Run `./build_app.sh` (standard with-ads build). There is no automated test suite. Run any UI or GUI checks only on the configured test server, never on the main computer.
 - **Entry points:** `Sources/ColonyDesk/ColonyDeskApp.swift` (app, menus, status item), `AppState.swift` (window and session state), `WebViewContainer.swift` (WKWebView, alerts, Local Network guard), `ContentView.swift` (toolbar), `SidebarView.swift` (companion panel), `StatusBarController.swift` (menu bar extra).
 - **Do not touch:** Keep the WebRTC removal guard that prevents the Local Network prompt. Do not add WebSocket interception, internal API calls, or game-data recording. Keep the standard with-ads build as the default. Never commit `build/`, `build-private/`, or `.build/`.
