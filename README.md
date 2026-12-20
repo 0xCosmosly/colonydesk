@@ -2,7 +2,7 @@
 
 ColonyDesk is a native macOS app that runs colonist.io in its own window and adds Mac menus, hotkeys, turn alerts, and a companion panel.
 
-<img src="docs/screenshot.png" alt="ColonyDesk in an active colonist.io game with the companion panel open and scratchpad notes" width="760">
+<img src="docs/app-screenshot.png" alt="ColonyDesk in an active colonist.io game with the companion panel open and scratchpad notes" width="760">
 
 ## What it does
 
