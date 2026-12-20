@@ -46,6 +46,7 @@ final class AppState: ObservableObject {
         static let volume = "volume"
         static let preventAppNap = "preventAppNap"
         static let turnAlertsEnabled = "turnAlertsEnabled"
+        static let voiceChatEnabled = "voiceChatEnabled"
         static let scratchpad = "scratchpad"
         static let showSidebar = "showSidebar"
         static let hotKeyShortcut = "hotKeyShortcut"
@@ -128,6 +129,9 @@ final class AppState: ObservableObject {
     @Published var showSidebar: Bool {
         didSet { UserDefaults.standard.set(showSidebar, forKey: Keys.showSidebar) }
     }
+    @Published var voiceChatEnabled: Bool {
+        didSet { UserDefaults.standard.set(voiceChatEnabled, forKey: Keys.voiceChatEnabled) }
+    }
     @Published var scratchpad: String {
         didSet { UserDefaults.standard.set(scratchpad, forKey: Keys.scratchpad) }
     }
@@ -178,6 +182,7 @@ final class AppState: ObservableObject {
         self.volume = min(max(savedVolume, 0.0), 1.0)
         self.preventAppNap = d.object(forKey: Keys.preventAppNap) as? Bool ?? true
         self.turnAlertsEnabled = d.object(forKey: Keys.turnAlertsEnabled) as? Bool ?? true
+        self.voiceChatEnabled = d.bool(forKey: Keys.voiceChatEnabled)
         self.showSidebar = d.bool(forKey: Keys.showSidebar)
         self.scratchpad = d.string(forKey: Keys.scratchpad) ?? ""
 

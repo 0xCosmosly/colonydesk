@@ -13,13 +13,15 @@
 - Turn alerts with native notifications, Dock badge, and menu bar bell badge.
 - Menu bar extra whose menu mirrors the main controls.
 - Sign Out / Clear Site Data with a confirmation dialog.
-- Local Network prompt guard for all builds by removing WebRTC peer connections at page start.
+- Local Network prompt guard on by default for all builds by removing WebRTC peer connections at page start.
+- Optional **Enable Voice Chat** toggle in the Companion Panel (off by default) with a warning that voice chat uses WebRTC and may show the macOS Local Network and separate microphone prompts. Enabling reloads the page, and the app includes microphone usage text and the audio-input entitlement.
 
 ### Changed
 
 - Reorganized the menu bar to follow standard macOS placement; Reset Window to Default Size lives under View.
 - Stateful menu items now use native checkmarks; full-screen controls disable while a floating mode is active.
 - Sidebar labels raised to 11 pt, timer uses 26 pt rounded bold digits, and sidebar accent stays system blue.
+- README opens directly with what ColonyDesk is, leads `What it does` with its native desktop features, and shows an active game with sidebar scratchpad notes. Voice chat and Local Network docs updated.
 
 ### Fixed
 

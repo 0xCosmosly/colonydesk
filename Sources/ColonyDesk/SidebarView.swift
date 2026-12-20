@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @ObservedObject var appState: AppState
+    @State private var showVoiceChatWarning = false
 
     var body: some View {
         ScrollView {
@@ -66,6 +67,19 @@ struct SidebarView: View {
                         Toggle("Mute Audio", isOn: $appState.isMuted)
                         Toggle("Keep Active (No App Nap)", isOn: $appState.preventAppNap)
                         Toggle("Turn Alerts (Action Needed!)", isOn: $appState.turnAlertsEnabled)
+                        Toggle("Enable Voice Chat", isOn: Binding(
+                            get: { appState.voiceChatEnabled },
+                            set: { newValue in
+                                if newValue {
+                                    if !appState.voiceChatEnabled { showVoiceChatWarning = true }
+                                } else {
+                                    appState.voiceChatEnabled = false
+                                }
+                            }
+                        ))
+                        Text("Optional. Off by default to prevent the Local Network prompt.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
 
                         Divider()
 
@@ -234,6 +248,14 @@ struct SidebarView: View {
         .tint(.blue)
         .onDisappear {
             appState.stopHotKeyRecording()
+        }
+        .alert("Enable Voice Chat?", isPresented: $showVoiceChatWarning) {
+            Button("Cancel", role: .cancel) {}
+            Button("Enable Voice Chat") {
+                appState.voiceChatEnabled = true
+            }
+        } message: {
+            Text("Colonist voice chat uses WebRTC to connect. Enabling it reloads the page and may show the macOS Local Network prompt. Microphone access is a separate prompt. Voice chat is optional.")
         }
     }
 

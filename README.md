@@ -2,7 +2,7 @@
 
 ColonyDesk is a native macOS app that runs colonist.io in its own window and adds Mac menus, hotkeys, turn alerts, and a companion panel.
 
-<img src="docs/screenshot.png" alt="ColonyDesk showing the colonist.io lobby with the companion panel open" width="620">
+<img src="docs/screenshot.png" alt="ColonyDesk in an active colonist.io game with the companion panel open and scratchpad notes" width="760">
 
 ## What it does
 
@@ -18,7 +18,7 @@ ColonyDesk adds several native desktop features to colonist.io:
 - **Turn alerts:** Watches Colonist's "Action Needed!" title while unfocused and sends one native notification per turn.
 - **Menu bar extra:** Mirrors the main controls, shows a bell badge on new alerts, and uses native checkmarks.
 - **Sign out and clear site data:** Confirms first, then clears cookies, sessions, and cache, and reloads colonist.io.
-- **No Local Network prompt:** Removes WebRTC peer connections at page start, so macOS never shows its local network alert.
+- **Voice chat off by default:** Disables WebRTC at page start so macOS does not show its Local Network prompt. Turn on **Enable Voice Chat** in the Companion Panel to allow voice chat and its optional Local Network and microphone prompts.
 - **Audio controls:** Master mute (`⌘⇧M`) and per-app volume cover page audio and Web Audio.
 - **Link handling:** Google, Apple, Discord, and Facebook sign-in stays in an in-app popup; other external links open in your browser.
 
@@ -68,8 +68,8 @@ No. It does not inspect WebSocket traffic, internal APIs, or private game data.
 **Does it block ads?**
 No. The published app is the standard with-ads build and leaves Colonist's ads alone.
 
-**Why does it never ask for Local Network access?**
-It disables WebRTC peer connections before page scripts run, so macOS never sees local network traffic. Optional in-game voice chat is unavailable.
+**Why doesn't it ask for Local Network access by default?**
+It disables WebRTC peer connections before page scripts run, so macOS never sees local network traffic. Voice chat is optional and off by default. To use it, turn on **Companion Panel → Enable Voice Chat**. ColonyDesk then reloads the page and may show the macOS Local Network prompt and a separate microphone prompt.
 
 **Does it keep me signed in?**
 Yes. It uses a persistent WebKit session. **Sign Out / Clear Site Data** removes cookies, sessions, and cache after you confirm.
@@ -79,7 +79,7 @@ Yes. It uses a persistent WebKit session. **Sign Out / Clear Site Data** removes
 - **What it is:** ColonyDesk is a native SwiftUI + AppKit macOS wrapper around a WKWebView for colonist.io. It uses Swift Package Manager.
 - **Build:** Run `./build_app.sh` (standard with-ads build). There is no automated test suite. Run any UI or GUI checks only on the configured test server, never on the main computer.
 - **Entry points:** `Sources/ColonyDesk/ColonyDeskApp.swift` (app, menus, status item), `AppState.swift` (window and session state), `WebViewContainer.swift` (WKWebView, alerts, Local Network guard), `ContentView.swift` (toolbar), `SidebarView.swift` (companion panel), `StatusBarController.swift` (menu bar extra).
-- **Do not touch:** Keep the WebRTC removal guard that prevents the Local Network prompt. Do not add WebSocket interception, internal API calls, or game-data recording. Keep the standard with-ads build as the default. Never commit `build/`, `build-private/`, or `.build/`.
+- **Do not touch:** Keep WebRTC disabled by default; only skip the Local Network prompt guard when the user opts into Enable Voice Chat. Do not add WebSocket interception, internal API calls, or game-data recording. Keep the standard with-ads build as the default. Never commit `build/`, `build-private/`, or `.build/`.
 
 ## License
 

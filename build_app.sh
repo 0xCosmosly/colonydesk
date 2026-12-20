@@ -80,6 +80,8 @@ cat > "${CONTENTS}/Info.plist" <<EOF
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>ColonyDesk uses the microphone for colonist.io voice chat when you enable it.</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

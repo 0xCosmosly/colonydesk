@@ -80,19 +80,17 @@ struct WebViewContainer: NSViewRepresentable {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
-        config.userContentController.addUserScript(userScript)
 
         // macOS 26+ shows the "find devices on local networks" privacy alert whenever
         // a page uses RTCPeerConnection (WebRTC mDNS candidates broadcast on the LAN).
-        // WKWebView's own page traffic is exempt, and ColonyDesk doesn't use voice
-        // chat, so disable WebRTC in every frame to keep that prompt from ever
-        // appearing for either build.
+        // WKWebView's own page traffic is exempt. WebRTC is disabled by default to keep
+        // that prompt away; opting into voice chat in the Companion Panel skips this
+        // guard and reloads the page so Colonist's voice chat can connect.
         let noLocalNetworkPromptScript = WKUserScript(
             source: Self.noLocalNetworkPromptScriptSource,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
-        config.userContentController.addUserScript(noLocalNetworkPromptScript)
 
         // Turn monitor: reads Colonist's on-page action prompt and reports when the
         // local player is the one who must act. Colonist only blinks the browser tab
@@ -103,11 +101,23 @@ struct WebViewContainer: NSViewRepresentable {
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: true
         )
-        config.userContentController.addUserScript(turnScript)
         config.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: Self.turnMessageName)
 
-        // Private build only: neutralize Colonist's ad-block check/detector early.
-        AdBlocker.addStartupScript(to: config.userContentController)
+        // Rebuild the document-start scripts when the voice chat preference changes,
+        // then reload so the new WebRTC setting takes effect on the current page.
+        context.coordinator.applyVoiceChatScripts = { voiceChatEnabled in
+            let controller = config.userContentController
+            controller.removeAllUserScripts()
+            controller.addUserScript(userScript)
+            if !voiceChatEnabled {
+                controller.addUserScript(noLocalNetworkPromptScript)
+            }
+            controller.addUserScript(turnScript)
+            // Private build only: neutralize Colonist's ad-block check/detector early.
+            AdBlocker.addStartupScript(to: controller)
+        }
+        context.coordinator.applyVoiceChatScripts?(appState.voiceChatEnabled)
+        context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -141,6 +151,11 @@ struct WebViewContainer: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         if abs(webView.pageZoom - appState.zoomLevel) > 0.001 {
             webView.pageZoom = appState.zoomLevel
+        }
+        if context.coordinator.lastVoiceChatEnabled != appState.voiceChatEnabled {
+            context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
+            context.coordinator.applyVoiceChatScripts?(appState.voiceChatEnabled)
+            webView.reload()
         }
     }
 
@@ -234,6 +249,8 @@ struct WebViewContainer: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler {
         let appState: AppState
         weak var webView: WKWebView?
+        var applyVoiceChatScripts: ((Bool) -> Void)?
+        var lastVoiceChatEnabled: Bool?
         private var popupWindows: [NSWindow] = []
         private var observations: [NSKeyValueObservation] = []
 
