@@ -1,0 +1,84 @@
+# ColonyDesk
+
+Native macOS desktop app for colonist.io: a lightweight WKWebView window with Mac menus, hotkeys, and a companion panel.
+
+<img src="docs/screenshot.png" alt="ColonyDesk showing the colonist.io lobby with the companion panel open" width="620">
+
+## What it does
+
+- **Dedicated game window:** Keeps colonist.io in one persistent session with back, forward, reload, and home toolbar buttons.
+- **Native menus:** View, Game, Window, and Help menus follow standard macOS placement, with checkmarks for active toggles.
+- **Liquid Glass toolbar:** On macOS 26+, toolbar controls group into native glass clusters for session/audio and window layout.
+- **Companion panel (`⌘⇧S`):** Local sidebar with a session timer, scratchpad, volume, opacity, warm tint, zoom, hotkey recorder, and shortcut reference.
+- **Floating and corner modes:** Always on Top (`⌘⇧P`), Corner PiP (`⌘⇧F`) with Small / Medium / Large presets, and native Full Screen (`⌃⌘F`).
+- **Reset window size (`⌥⌘0`):** Returns the window to 1200×820, centered on the current screen, and leaves PiP or Full Screen first.
+- **Global show/hide hotkey (`⌘⇧C`):** Bring ColonyDesk forward from any app; record a different shortcut in the panel.
+- **Turn alerts:** Watches Colonist's "Action Needed!" title while unfocused and sends one native notification per turn.
+- **Menu bar extra:** Mirrors the main controls, shows a bell badge on new alerts, and uses native checkmarks.
+- **Sign out and clear site data:** Confirms first, then clears cookies, sessions, and cache, and reloads colonist.io.
+- **No Local Network prompt:** Removes WebRTC peer connections at page start, so macOS never shows its local network alert.
+- **Audio controls:** Master mute (`⌘⇧M`) and per-app volume cover page audio and Web Audio.
+- **Link handling:** Google, Apple, Discord, and Facebook sign-in stays in an in-app popup; other external links open in your browser.
+
+## Who it's for
+
+- Players who want colonist.io in its own Mac window, not another browser tab.
+- Players who like quick show/hide, picture-in-picture, turn alerts, and a local scratchpad while playing.
+
+## Install
+
+Download `ColonyDesk.zip` from the [Releases](https://github.com/0xCosmosly/colonydesk/releases) page, unzip it, and drag `ColonyDesk.app` into `/Applications`.
+
+The app is ad-hoc signed. On first launch, macOS may ask you to allow it under **System Settings → Privacy & Security → Open Anyway**.
+
+Or build from source:
+
+```bash
+./build_app.sh
+open build/ColonyDesk.app
+```
+
+This release is the standard with-ads app. It does not block Colonist's ads.
+
+## How to use
+
+- **Show or hide the window:** Press `⌘⇧C` from any app. Change it in **Companion Panel → Shortcuts**.
+- **Open the companion panel:** Press `⌘⇧S`, or use the sidebar button in the toolbar.
+- **Window controls:** Use the **View** menu or status item menu for zoom, Corner PiP, Reset Window Size, Always on Top, Companion Panel, and Full Screen.
+- **Session controls:** Use the **Game** menu for Reload, Home, Mute Audio, Open in Default Browser, and Sign Out / Clear Site Data.
+- **Turn alerts:** Leave the app unfocused to test them. Allow notifications on first launch if macOS asks.
+- **Reset window:** Press `⌥⌘0`, or pick **View → Reset Window to Default Size**. It also leaves PiP or Full Screen.
+
+## Requirements
+
+- macOS 14 or later (Liquid Glass toolbar grouping uses macOS 26 APIs)
+- A colonist.io account is optional; guest play works
+- Building from source needs Xcode Command Line Tools with Swift 5.10 or later
+
+## FAQ
+
+**Is ColonyDesk made by Colonist?**
+No. It is an unofficial wrapper around colonist.io.
+
+**Does it record games or read game data?**
+No. It does not inspect WebSocket traffic, internal APIs, or private game data. It does not bundle ColonyHistorian.
+
+**Does it block ads?**
+No. The published app is the standard with-ads build and leaves Colonist's ads alone.
+
+**Why does it never ask for Local Network access?**
+It disables WebRTC peer connections before page scripts run, so macOS never sees local network traffic. Optional in-game voice chat is unavailable.
+
+**Does it keep me signed in?**
+Yes. It uses a persistent WebKit session. **Sign Out / Clear Site Data** removes cookies, sessions, and cache after you confirm.
+
+## For AI agents
+
+- **What it is:** Native SwiftUI + AppKit macOS wrapper around a WKWebView for colonist.io. Built with Swift Package Manager.
+- **Build:** Run `./build_app.sh` (standard with-ads build). There is no automated test suite. Run any UI or GUI checks only on the configured test server, never on the main computer.
+- **Entry points:** `Sources/ColonyDesk/ColonyDeskApp.swift` (app, menus, status item), `AppState.swift` (window and session state), `WebViewContainer.swift` (WKWebView, alerts, Local Network guard), `ContentView.swift` (toolbar), `SidebarView.swift` (companion panel), `StatusBarController.swift` (menu bar extra).
+- **Do not touch:** Keep the WebRTC removal guard that prevents the Local Network prompt. Do not add WebSocket interception, internal API calls, or game-data recording. Keep the standard with-ads build as the default. Never commit `build/`, `build-private/`, or `.build/`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

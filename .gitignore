@@ -1,0 +1,14 @@
+# rstack local history and config
+.rstack/
+
+# SwiftPM and local build output (apps ship as release assets)
+.build/
+build/
+build-private/
+*.zip
+
+# Test evidence
+test-evidence/
+
+# macOS
+.DS_Store

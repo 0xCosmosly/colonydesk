@@ -1,0 +1,11 @@
+# ColonyDesk
+> Native macOS desktop app for colonist.io: a lightweight WKWebView window with Mac controls, menus, hotkeys, and a companion panel.
+
+## Docs
+- [README](https://github.com/0xCosmosly/colonydesk/blob/main/README.md): overview, install, usage, FAQ, and build steps
+- [CHANGELOG](https://github.com/0xCosmosly/colonydesk/blob/main/CHANGELOG.md): release notes and version history
+
+## Notes
+- Standard with-ads build; it does not block or intercept Colonist's ads.
+- Does not inspect WebRTC, WebSocket traffic, or internal game data.
+- Build from source with `./build_app.sh` (macOS 14+, Swift 5.10+).
