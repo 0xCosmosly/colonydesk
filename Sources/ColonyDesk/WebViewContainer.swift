@@ -17,70 +17,6 @@ struct WebViewContainer: NSViewRepresentable {
 
         // Minimal audio hook so the native mute & volume slider control both
         // HTMLMediaElement and Web Audio API output cleanly.
-        let muteScriptSource = """
-        (function() {
-            if (window.__colonyDeskAudioHooked) return;
-            window.__colonyDeskAudioHooked = true;
-            window.__colonyDeskMuted = false;
-            window.__colonyDeskVolume = 1.0;
-
-            const masterGains = [];
-            const origConnect = AudioNode.prototype.connect;
-            const origMediaPlay = HTMLMediaElement.prototype.play;
-
-            function effectiveGain() {
-                return window.__colonyDeskMuted ? 0 : window.__colonyDeskVolume;
-            }
-
-            function ensureMasterGain(ctx) {
-                if (!ctx.__colonyDeskGain) {
-                    const g = ctx.createGain();
-                    g.gain.value = effectiveGain();
-                    origConnect.call(g, ctx.destination);
-                    ctx.__colonyDeskGain = g;
-                    masterGains.push(g);
-                }
-                return ctx.__colonyDeskGain;
-            }
-
-            AudioNode.prototype.connect = function(dest, ...rest) {
-                try {
-                    if (dest && this.context && dest === this.context.destination && this !== this.context.__colonyDeskGain) {
-                        return origConnect.call(this, ensureMasterGain(this.context), ...rest);
-                    }
-                } catch (_) {}
-                return origConnect.call(this, dest, ...rest);
-            };
-
-            HTMLMediaElement.prototype.play = function() {
-                this.muted = window.__colonyDeskMuted;
-                this.volume = Math.max(0, Math.min(1, window.__colonyDeskVolume));
-                return origMediaPlay.apply(this, arguments);
-            };
-
-            window.__colonyDeskSetAudio = function(muted, volume) {
-                window.__colonyDeskMuted = !!muted;
-                window.__colonyDeskVolume = Math.max(0, Math.min(1, Number(volume)));
-                const gainVal = effectiveGain();
-                for (const g of masterGains) {
-                    try { g.gain.value = gainVal; } catch (_) {}
-                }
-                document.querySelectorAll('audio, video').forEach(el => {
-                    try {
-                        el.muted = window.__colonyDeskMuted;
-                        el.volume = window.__colonyDeskVolume;
-                    } catch (_) {}
-                });
-            };
-        })();
-        """
-
-        let userScript = WKUserScript(
-            source: muteScriptSource,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false
-        )
-
         // macOS 26+ shows the "find devices on local networks" privacy alert whenever
         // a page uses RTCPeerConnection (WebRTC mDNS candidates broadcast on the LAN).
         // WKWebView's own page traffic is exempt. WebRTC is disabled by default to keep
@@ -103,12 +39,17 @@ struct WebViewContainer: NSViewRepresentable {
         )
         config.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: Self.turnMessageName)
 
-        // Rebuild the document-start scripts when the voice chat preference changes,
-        // then reload so the new WebRTC setting takes effect on the current page.
-        context.coordinator.applyVoiceChatScripts = { voiceChatEnabled in
+        // Rebuild the injected scripts so frames loaded after a setting changes start
+        // with the current voice-chat and audio state. The audio hook also broadcasts
+        // changes to already-loaded frames (including ad iframes).
+        let rebuildUserScripts: (Bool, Bool, Double) -> Void = { voiceChatEnabled, muted, volume in
             let controller = config.userContentController
             controller.removeAllUserScripts()
-            controller.addUserScript(userScript)
+            controller.addUserScript(WKUserScript(
+                source: Self.audioHookScriptSource(muted: muted, volume: volume),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
             if !voiceChatEnabled {
                 controller.addUserScript(noLocalNetworkPromptScript)
             }
@@ -116,7 +57,8 @@ struct WebViewContainer: NSViewRepresentable {
             // Private build only: neutralize Colonist's ad-block check/detector early.
             AdBlocker.addStartupScript(to: controller)
         }
-        context.coordinator.applyVoiceChatScripts?(appState.voiceChatEnabled)
+        context.coordinator.rebuildUserScripts = rebuildUserScripts
+        rebuildUserScripts(appState.voiceChatEnabled, appState.isMuted, appState.volume)
         context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -154,9 +96,232 @@ struct WebViewContainer: NSViewRepresentable {
         }
         if context.coordinator.lastVoiceChatEnabled != appState.voiceChatEnabled {
             context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
-            context.coordinator.applyVoiceChatScripts?(appState.voiceChatEnabled)
+            context.coordinator.rebuildUserScripts?(appState.voiceChatEnabled, appState.isMuted, appState.volume)
             webView.reload()
         }
+    }
+
+    /// Audio hook injected into every frame (main page + iframes). The native mute
+    /// and volume controls apply through a master gain for Web Audio, `muted`/`volume`
+    /// for HTML media, and postMessage fan-out so ad iframes are covered too. Cross-
+    /// origin ad frames are paused and silenced whenever their iframe is offscreen or
+    /// hidden, including after a window resize.
+    static func audioHookScriptSource(muted: Bool, volume: Double) -> String {
+        let initialMuted = muted ? "true" : "false"
+        let initialVolume = String(format: "%.3f", min(max(volume, 0.0), 1.0))
+        return """
+        (function() {
+            if (window.__colonyDeskAudioHooked) return;
+            window.__colonyDeskAudioHooked = true;
+
+            var isTopFrame = false;
+            try { isTopFrame = (window.top === window); } catch (_) { isTopFrame = false; }
+
+            window.__colonyDeskMuted = \(initialMuted);
+            window.__colonyDeskVolume = \(initialVolume);
+            window.__colonyDeskFrameHidden = false;
+
+            var masterGains = [];
+            var trackedMedia = new Set();
+            var origConnect = AudioNode.prototype.connect;
+            var origMediaPlay = HTMLMediaElement.prototype.play;
+
+            function clampVolume(v) {
+                var n = Number(v);
+                if (!isFinite(n)) return 1.0;
+                return Math.max(0, Math.min(1, n));
+            }
+
+            function audioMuted() {
+                return window.__colonyDeskMuted || window.__colonyDeskFrameHidden;
+            }
+
+            function effectiveGain() {
+                return audioMuted() ? 0 : clampVolume(window.__colonyDeskVolume);
+            }
+
+            function ensureMasterGain(ctx) {
+                if (!ctx.__colonyDeskGain) {
+                    var g = ctx.createGain();
+                    g.gain.value = effectiveGain();
+                    origConnect.call(g, ctx.destination);
+                    ctx.__colonyDeskGain = g;
+                    masterGains.push(g);
+                }
+                return ctx.__colonyDeskGain;
+            }
+
+            AudioNode.prototype.connect = function(dest, ...rest) {
+                try {
+                    if (dest && this.context && dest === this.context.destination && this !== this.context.__colonyDeskGain) {
+                        return origConnect.call(this, ensureMasterGain(this.context), ...rest);
+                    }
+                } catch (_) {}
+                return origConnect.call(this, dest, ...rest);
+            };
+
+            function postStateTo(target) {
+                if (!target) return;
+                try {
+                    target.postMessage({
+                        __colonyDeskAudio: "state",
+                        muted: window.__colonyDeskMuted,
+                        volume: clampVolume(window.__colonyDeskVolume)
+                    }, "*");
+                } catch (_) {}
+            }
+
+            function broadcastState() {
+                var frames = document.querySelectorAll("iframe, frame");
+                for (var i = 0; i < frames.length; i++) {
+                    try { postStateTo(frames[i].contentWindow); } catch (_) {}
+                }
+            }
+
+            function childFrameVisible(el) {
+                if (window.__colonyDeskFrameHidden) return false;
+                if (!el.isConnected) return false;
+                var cs = null;
+                try { cs = window.getComputedStyle(el); } catch (_) {}
+                if (cs) {
+                    if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return false;
+                    if (parseFloat(cs.opacity || "1") <= 0.01) return false;
+                }
+                var rect;
+                try { rect = el.getBoundingClientRect(); } catch (_) { return false; }
+                if (rect.width < 2 || rect.height < 2) return false;
+                var p = el.parentElement;
+                while (p && p !== document.documentElement) {
+                    var pcs = null;
+                    try { pcs = window.getComputedStyle(p); } catch (_) {}
+                    if (pcs && (pcs.overflow !== "visible" || pcs.overflowX !== "visible" || pcs.overflowY !== "visible" || pcs.clipPath !== "none")) {
+                        var pr = p.getBoundingClientRect();
+                        var nLeft = Math.max(rect.left, pr.left);
+                        var nTop = Math.max(rect.top, pr.top);
+                        var nRight = Math.min(rect.right, pr.right);
+                        var nBottom = Math.min(rect.bottom, pr.bottom);
+                        if (nRight <= nLeft || nBottom <= nTop) return false;
+                        rect = { left: nLeft, top: nTop, right: nRight, bottom: nBottom, width: nRight - nLeft, height: nBottom - nTop };
+                    }
+                    p = p.parentElement;
+                }
+                var visW = Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
+                var visH = Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0));
+                var area = Math.max(1, rect.width * rect.height);
+                return (visW * visH) >= area * 0.25;
+            }
+
+            function sendFrameVisibility() {
+                var frames = document.querySelectorAll("iframe, frame");
+                for (var i = 0; i < frames.length; i++) {
+                    var el = frames[i];
+                    var hidden = !childFrameVisible(el);
+                    try {
+                        var fw = el.contentWindow;
+                        if (fw) fw.postMessage({ __colonyDeskAudio: "visibility", hidden: hidden }, "*");
+                    } catch (_) {}
+                }
+            }
+
+            function applyOneMedia(el) {
+                if (!el) return;
+                try { trackedMedia.add(el); } catch (_) {}
+                try {
+                    el.muted = audioMuted();
+                    el.volume = window.__colonyDeskFrameHidden ? 0 : clampVolume(window.__colonyDeskVolume);
+                } catch (_) {}
+                if (window.__colonyDeskFrameHidden && !el.paused) {
+                    try { el.pause(); } catch (_) {}
+                }
+            }
+
+            function applyMediaState() {
+                document.querySelectorAll("audio, video").forEach(applyOneMedia);
+                trackedMedia.forEach(applyOneMedia);
+                var gainVal = effectiveGain();
+                for (var i = 0; i < masterGains.length; i++) {
+                    try { masterGains[i].gain.value = gainVal; } catch (_) {}
+                }
+            }
+
+            HTMLMediaElement.prototype.play = function() {
+                try { trackedMedia.add(this); } catch (_) {}
+                applyOneMedia(this);
+                if (window.__colonyDeskFrameHidden) {
+                    try { this.pause(); } catch (_) {}
+                    try { return Promise.resolve(); } catch (_) { return undefined; }
+                }
+                try {
+                    this.muted = audioMuted();
+                    this.volume = clampVolume(window.__colonyDeskVolume);
+                } catch (_) {}
+                return origMediaPlay.apply(this, arguments);
+            };
+
+            function setFrameHidden(hidden) {
+                var next = !!hidden;
+                if (window.__colonyDeskFrameHidden === next) return;
+                window.__colonyDeskFrameHidden = next;
+                applyMediaState();
+                sendFrameVisibility();
+            }
+
+            window.__colonyDeskSetAudio = function(muted, volume) {
+                window.__colonyDeskMuted = !!muted;
+                window.__colonyDeskVolume = clampVolume(volume);
+                applyMediaState();
+                broadcastState();
+                sendFrameVisibility();
+            };
+
+            window.addEventListener("message", function(event) {
+                var data = event.data;
+                if (!data || typeof data !== "object") return;
+                if (data.__colonyDeskAudio === "state") {
+                    window.__colonyDeskMuted = !!data.muted;
+                    window.__colonyDeskVolume = clampVolume(data.volume);
+                    applyMediaState();
+                    broadcastState();
+                    sendFrameVisibility();
+                } else if (data.__colonyDeskAudio === "visibility") {
+                    setFrameHidden(!!data.hidden);
+                } else if (data.__colonyDeskAudio === "hello") {
+                    postStateTo(event.source);
+                    try {
+                        var frames = document.querySelectorAll("iframe, frame");
+                        for (var i = 0; i < frames.length; i++) {
+                            if (frames[i].contentWindow === event.source) {
+                                event.source.postMessage({ __colonyDeskAudio: "visibility", hidden: !childFrameVisible(frames[i]) }, "*");
+                                break;
+                            }
+                        }
+                    } catch (_) {}
+                }
+            });
+
+            if (!isTopFrame) {
+                try { window.parent.postMessage({ __colonyDeskAudio: "hello" }, "*"); } catch (_) {}
+            }
+
+            document.addEventListener("load", function(event) {
+                var el = event.target;
+                if (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) sendFrameVisibility();
+            }, true);
+
+            window.addEventListener("resize", function() {
+                sendFrameVisibility();
+                applyMediaState();
+            });
+
+            setInterval(function() {
+                sendFrameVisibility();
+                applyMediaState();
+            }, 500);
+
+            sendFrameVisibility();
+            applyMediaState();
+        })();
+        """
     }
 
     /// Removes the WebRTC peer-connection constructors before any page script runs.
@@ -249,7 +414,7 @@ struct WebViewContainer: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler {
         let appState: AppState
         weak var webView: WKWebView?
-        var applyVoiceChatScripts: ((Bool) -> Void)?
+        var rebuildUserScripts: ((Bool, Bool, Double) -> Void)?
         var lastVoiceChatEnabled: Bool?
         private var popupWindows: [NSWindow] = []
         private var observations: [NSKeyValueObservation] = []
@@ -334,12 +499,19 @@ struct WebViewContainer: NSViewRepresentable {
 
         private func applyAudio(muted: Bool, volume: Double) {
             let clamped = min(max(volume, 0.0), 1.0)
+            rebuildUserScripts?(appState.voiceChatEnabled, muted, clamped)
             let js = String(
                 format: "window.__colonyDeskSetAudio && window.__colonyDeskSetAudio(%@, %.3f);",
                 muted ? "true" : "false",
                 clamped
             )
             webView?.evaluateJavaScript(js, completionHandler: nil)
+            // Keep any in-app sign-in popup in sync with the same mute/volume state.
+            for window in popupWindows {
+                if let popup = window.contentView as? WKWebView {
+                    popup.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
         }
 
         private func clearSiteData() {

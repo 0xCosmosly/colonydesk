@@ -21,8 +21,10 @@
 - Reorganized the menu bar to follow standard macOS placement; Reset Window to Default Size lives under View.
 - Stateful menu items now use native checkmarks; full-screen controls disable while a floating mode is active.
 - Sidebar labels raised to 11 pt, timer uses 26 pt rounded bold digits, and sidebar accent stays system blue.
-- README opens directly with what ColonyDesk is, leads `What it does` with its native desktop features, and shows an active game with sidebar scratchpad notes. Voice chat and Local Network docs updated.
+- Companion panel now slides over the page as a trailing overlay, so opening or closing it never resizes or reflows the game.
+- README opens directly with what ColonyDesk is, leads `What it does` with its native desktop features, and shows the overlay sidebar over an active game with scratchpad notes. Voice chat, Local Network, and audio docs updated.
 
 ### Fixed
 
+- Audio mute and volume now propagate to every frame in the wrapped window, including ad iframes, so ad audio is silenced. Off-screen or hidden ad frames are muted and paused, including after window resizes.
 - Full-screen help text now names the floating mode that is blocking it.

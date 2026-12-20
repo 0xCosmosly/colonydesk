@@ -27,7 +27,7 @@ struct ContentView: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        HStack(spacing: 0) {
+        ZStack(alignment: .trailing) {
             ZStack {
                 WebViewContainer(appState: appState)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -51,13 +51,25 @@ struct ContentView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            // The companion panel slides over the page instead of taking width
+            // from the web view, so opening it never resizes the play area.
             if appState.showSidebar {
-                Divider()
                 SidebarView(appState: appState)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor))
+                            .frame(width: 1)
+                    }
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: -4, y: 0)
                     .transition(.move(edge: .trailing))
+                    .zIndex(1)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .animation(.easeInOut(duration: 0.18), value: appState.showSidebar)
         .background(
             WindowAccessor { window in
                 if appState.mainWindow !== window {
