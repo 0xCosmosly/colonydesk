@@ -65,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         configureFullScreenItems(in: mainMenu)
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        appState?.restoreNormalWindowStateBeforeTermination()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if let appState {
             appState.showWindow()

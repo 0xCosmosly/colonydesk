@@ -30,4 +30,5 @@
 
 - Audio mute and volume now propagate to every frame in the wrapped window, including embedded frames. Embedded frames start muted.
 - Saved window size, position, and whether the Companion Panel is docked or slides over the page now restore reliably after relaunch.
+- Quitting while Corner PiP is active now reopens the normal saved window size and Companion Panel state instead of the small PiP frame.
 - Full-screen help text now names the floating mode that is blocking it.

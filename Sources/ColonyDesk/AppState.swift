@@ -72,7 +72,11 @@ final class AppState: ObservableObject {
     }
     @Published var alwaysOnTop: Bool {
         didSet {
-            UserDefaults.standard.set(alwaysOnTop, forKey: Keys.alwaysOnTop)
+            // Corner PiP forces Always on Top on temporarily; keep the user's
+            // normal preference in defaults while PiP is active.
+            if !isCompactPiP {
+                UserDefaults.standard.set(alwaysOnTop, forKey: Keys.alwaysOnTop)
+            }
             applyWindowProperties()
         }
     }
@@ -140,7 +144,13 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var showSidebar: Bool {
-        didSet { UserDefaults.standard.set(showSidebar, forKey: Keys.showSidebar) }
+        didSet {
+            // Corner PiP hides the panel and restores it on exit; don't replace
+            // the user's saved state with the temporary PiP layout.
+            if !isCompactPiP {
+                UserDefaults.standard.set(showSidebar, forKey: Keys.showSidebar)
+            }
+        }
     }
     /// True only when the current screen has no room to grow the window by the
     /// sidebar width; the panel then falls back to sliding over the page so the
@@ -148,7 +158,9 @@ final class AppState: ObservableObject {
     @Published private(set) var sidebarOverlaysWindow: Bool = false {
         didSet {
             guard oldValue != sidebarOverlaysWindow else { return }
-            UserDefaults.standard.set(sidebarOverlaysWindow, forKey: Keys.sidebarOverlaysWindow)
+            if !isCompactPiP {
+                UserDefaults.standard.set(sidebarOverlaysWindow, forKey: Keys.sidebarOverlaysWindow)
+            }
         }
     }
     private var savedSidebarOverlaysWindowBeforePiP: Bool?
@@ -647,12 +659,18 @@ final class AppState: ObservableObject {
             savedAlwaysOnTopBeforePiP = alwaysOnTop
             savedShowSidebarBeforePiP = showSidebar
             savedSidebarOverlaysWindowBeforePiP = sidebarOverlaysWindow
+            // Set the flag before changing the temporary PiP state so defaults
+            // keep the user's normal always-on-top and panel settings.
+            isCompactPiP = true
             if showSidebar {
                 showSidebar = false
                 sidebarOverlaysWindow = false
             }
             alwaysOnTop = true
-            isCompactPiP = true
+            // Stop AppKit from saving the small PiP geometry as the main window
+            // frame; the normal frame stays in defaults and is restored on exit
+            // or before the app quits.
+            window.setFrameAutosaveName("")
             applyCompactPiPFrame(animated: true)
         } else {
             exitCompactPiP(restoringPreviousFrame: true)
@@ -661,16 +679,17 @@ final class AppState: ObservableObject {
 
     /// Leaves Corner PiP mode. When `restoringPreviousFrame` is false the caller is
     /// about to apply a different frame (e.g. the default window size).
-    private func exitCompactPiP(restoringPreviousFrame: Bool) {
+    private func exitCompactPiP(restoringPreviousFrame: Bool, animated: Bool = true) {
         guard isCompactPiP else { return }
+        let window = resolvedMainWindow()
         isCompactPiP = false
         if let prevTop = savedAlwaysOnTopBeforePiP {
             alwaysOnTop = prevTop
         }
         if restoringPreviousFrame,
            let prevFrame = savedNormalFrame,
-           let window = resolvedMainWindow() {
-            window.setFrame(prevFrame, display: true, animate: true)
+           let window {
+            window.setFrame(prevFrame, display: true, animate: animated)
         }
         if let prevSidebar = savedShowSidebarBeforePiP {
             // The saved normal frame already included the sidebar's extra width
@@ -678,10 +697,24 @@ final class AppState: ObservableObject {
             showSidebar = prevSidebar
             sidebarOverlaysWindow = prevSidebar && (savedSidebarOverlaysWindowBeforePiP ?? false)
         }
+        if let window {
+            window.setFrameAutosaveName(Self.windowFrameAutosaveName)
+            if restoringPreviousFrame, savedNormalFrame != nil {
+                window.saveFrame(usingName: Self.windowFrameAutosaveName)
+            }
+        }
         savedNormalFrame = nil
         savedAlwaysOnTopBeforePiP = nil
         savedShowSidebarBeforePiP = nil
         savedSidebarOverlaysWindowBeforePiP = nil
+    }
+
+    /// If the app is quitting while Corner PiP is active, put the normal window
+    /// frame and panel state back first so the next launch opens the normal
+    /// window instead of the small PiP frame.
+    func restoreNormalWindowStateBeforeTermination() {
+        guard isCompactPiP else { return }
+        exitCompactPiP(restoringPreviousFrame: true, animated: false)
     }
 
     /// Fits and centers the window at ColonyDesk's default size: half the current
