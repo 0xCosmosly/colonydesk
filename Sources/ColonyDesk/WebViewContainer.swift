@@ -42,11 +42,11 @@ struct WebViewContainer: NSViewRepresentable {
         // Rebuild the injected scripts so frames loaded after a setting changes start
         // with the current voice-chat and audio state. The audio hook also broadcasts
         // changes to already-loaded frames (including ad iframes).
-        let rebuildUserScripts: (Bool, Bool, Double) -> Void = { voiceChatEnabled, muted, volume in
+        let rebuildUserScripts: (Bool, Bool, Double, Bool) -> Void = { voiceChatEnabled, muted, volume, muteEmbedded in
             let controller = config.userContentController
             controller.removeAllUserScripts()
             controller.addUserScript(WKUserScript(
-                source: Self.audioHookScriptSource(muted: muted, volume: volume),
+                source: Self.audioHookScriptSource(muted: muted, volume: volume, muteEmbedded: muteEmbedded),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false
             ))
@@ -58,7 +58,7 @@ struct WebViewContainer: NSViewRepresentable {
             AdBlocker.addStartupScript(to: controller)
         }
         context.coordinator.rebuildUserScripts = rebuildUserScripts
-        rebuildUserScripts(appState.voiceChatEnabled, appState.isMuted, appState.volume)
+        rebuildUserScripts(appState.voiceChatEnabled, appState.isMuted, appState.volume, appState.muteEmbeddedAudio)
         context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -96,19 +96,22 @@ struct WebViewContainer: NSViewRepresentable {
         }
         if context.coordinator.lastVoiceChatEnabled != appState.voiceChatEnabled {
             context.coordinator.lastVoiceChatEnabled = appState.voiceChatEnabled
-            context.coordinator.rebuildUserScripts?(appState.voiceChatEnabled, appState.isMuted, appState.volume)
+            context.coordinator.rebuildUserScripts?(appState.voiceChatEnabled, appState.isMuted, appState.volume, appState.muteEmbeddedAudio)
             webView.reload()
         }
     }
 
     /// Audio hook injected into every frame (main page + iframes). The native mute
     /// and volume controls apply through a master gain for Web Audio, `muted`/`volume`
-    /// for HTML media, and postMessage fan-out so ad iframes are covered too. Cross-
-    /// origin ad frames are paused and silenced whenever their iframe is offscreen or
-    /// hidden, including after a window resize.
-    static func audioHookScriptSource(muted: Bool, volume: Double) -> String {
+    /// for HTML media, and postMessage fan-out so ad iframes are covered too. When
+    /// embedded-audio mute is on (the default), every child frame starts muted, no
+    /// matter its origin, and ad media in the main page is muted as well. Embedded
+    /// frames are paused and silenced whenever their iframe is offscreen or hidden,
+    /// including after a window resize.
+    static func audioHookScriptSource(muted: Bool, volume: Double, muteEmbedded: Bool = true) -> String {
         let initialMuted = muted ? "true" : "false"
         let initialVolume = String(format: "%.3f", min(max(volume, 0.0), 1.0))
+        let initialMuteEmbedded = muteEmbedded ? "true" : "false"
         return """
         (function() {
             if (window.__colonyDeskAudioHooked) return;
@@ -119,6 +122,8 @@ struct WebViewContainer: NSViewRepresentable {
 
             window.__colonyDeskMuted = \(initialMuted);
             window.__colonyDeskVolume = \(initialVolume);
+            window.__colonyDeskMuteEmbedded = \(initialMuteEmbedded);
+            window.__colonyDeskEmbeddedMuted = (!isTopFrame && \(initialMuteEmbedded));
             window.__colonyDeskFrameHidden = false;
 
             var masterGains = [];
@@ -133,7 +138,7 @@ struct WebViewContainer: NSViewRepresentable {
             }
 
             function audioMuted() {
-                return window.__colonyDeskMuted || window.__colonyDeskFrameHidden;
+                return window.__colonyDeskMuted || window.__colonyDeskFrameHidden || window.__colonyDeskEmbeddedMuted;
             }
 
             function effectiveGain() {
@@ -160,21 +165,58 @@ struct WebViewContainer: NSViewRepresentable {
                 return origConnect.call(this, dest, ...rest);
             };
 
-            function postStateTo(target) {
+            function frameShouldBeEmbeddedMuted(el) {
+                // With embedded-audio mute on (the default), every child frame is
+                // muted regardless of origin so ad iframes, sandboxed frames and
+                // same-origin wrappers are all covered.
+                if (window.__colonyDeskEmbeddedMuted) return true;
+                if (!window.__colonyDeskMuteEmbedded) return false;
+                return true;
+            }
+
+            function isAdMedia(el) {
+                if (!el || !window.__colonyDeskMuteEmbedded) return false;
+                try {
+                    return !!(el.closest && el.closest(
+                        "#in_game_ad_left, #in_game_ad_right, #in_game_ad_bottom, " +
+                        ".adsbyvli, [id^='google_ads_iframe'], [id^='main_page_ad'], " +
+                        ".web-layout-ad-space, [id*='_ad_'], [id$='_ad'], [id*='ad_slot'], " +
+                        "[id*='ad-banner'], [class^='ad-'], [class*=' ad-'], [class*='_ad_'], " +
+                        "[class*='ad_slot'], [class*='ad-banner'], [class*='advert'], " +
+                        "[class*='homepage_ad'], [class*='homepage_colonist_ad'], " +
+                        "[class*='scene_homepage_ad'], [data-ad]"
+                    ));
+                } catch (_) {
+                    return false;
+                }
+            }
+
+            function mediaShouldBeMuted(el) {
+                return audioMuted() || (isTopFrame && isAdMedia(el));
+            }
+
+            function postStateTo(target, embeddedMuted) {
                 if (!target) return;
                 try {
                     target.postMessage({
                         __colonyDeskAudio: "state",
                         muted: window.__colonyDeskMuted,
-                        volume: clampVolume(window.__colonyDeskVolume)
+                        volume: clampVolume(window.__colonyDeskVolume),
+                        muteEmbedded: window.__colonyDeskMuteEmbedded,
+                        embeddedMuted: !!embeddedMuted
                     }, "*");
                 } catch (_) {}
+            }
+
+            function postStateToElement(el) {
+                if (!el) return;
+                try { postStateTo(el.contentWindow, frameShouldBeEmbeddedMuted(el)); } catch (_) {}
             }
 
             function broadcastState() {
                 var frames = document.querySelectorAll("iframe, frame");
                 for (var i = 0; i < frames.length; i++) {
-                    try { postStateTo(frames[i].contentWindow); } catch (_) {}
+                    postStateToElement(frames[i]);
                 }
             }
 
@@ -227,7 +269,7 @@ struct WebViewContainer: NSViewRepresentable {
                 if (!el) return;
                 try { trackedMedia.add(el); } catch (_) {}
                 try {
-                    el.muted = audioMuted();
+                    el.muted = mediaShouldBeMuted(el);
                     el.volume = window.__colonyDeskFrameHidden ? 0 : clampVolume(window.__colonyDeskVolume);
                 } catch (_) {}
                 if (window.__colonyDeskFrameHidden && !el.paused) {
@@ -252,7 +294,7 @@ struct WebViewContainer: NSViewRepresentable {
                     try { return Promise.resolve(); } catch (_) { return undefined; }
                 }
                 try {
-                    this.muted = audioMuted();
+                    this.muted = mediaShouldBeMuted(this);
                     this.volume = clampVolume(window.__colonyDeskVolume);
                 } catch (_) {}
                 return origMediaPlay.apply(this, arguments);
@@ -266,9 +308,15 @@ struct WebViewContainer: NSViewRepresentable {
                 sendFrameVisibility();
             }
 
-            window.__colonyDeskSetAudio = function(muted, volume) {
+            window.__colonyDeskSetAudio = function(muted, volume, muteEmbedded) {
                 window.__colonyDeskMuted = !!muted;
                 window.__colonyDeskVolume = clampVolume(volume);
+                if (arguments.length >= 3) {
+                    window.__colonyDeskMuteEmbedded = !!muteEmbedded;
+                }
+                if (isTopFrame) {
+                    window.__colonyDeskEmbeddedMuted = false;
+                }
                 applyMediaState();
                 broadcastState();
                 sendFrameVisibility();
@@ -280,22 +328,31 @@ struct WebViewContainer: NSViewRepresentable {
                 if (data.__colonyDeskAudio === "state") {
                     window.__colonyDeskMuted = !!data.muted;
                     window.__colonyDeskVolume = clampVolume(data.volume);
+                    if (typeof data.muteEmbedded === "boolean") {
+                        window.__colonyDeskMuteEmbedded = data.muteEmbedded;
+                    }
+                    window.__colonyDeskEmbeddedMuted = !!data.embeddedMuted;
                     applyMediaState();
                     broadcastState();
                     sendFrameVisibility();
                 } else if (data.__colonyDeskAudio === "visibility") {
                     setFrameHidden(!!data.hidden);
                 } else if (data.__colonyDeskAudio === "hello") {
-                    postStateTo(event.source);
+                    var matched = false;
                     try {
                         var frames = document.querySelectorAll("iframe, frame");
                         for (var i = 0; i < frames.length; i++) {
                             if (frames[i].contentWindow === event.source) {
+                                postStateToElement(frames[i]);
                                 event.source.postMessage({ __colonyDeskAudio: "visibility", hidden: !childFrameVisible(frames[i]) }, "*");
+                                matched = true;
                                 break;
                             }
                         }
                     } catch (_) {}
+                    if (!matched) {
+                        postStateTo(event.source, window.__colonyDeskEmbeddedMuted || window.__colonyDeskMuteEmbedded);
+                    }
                 }
             });
 
@@ -414,7 +471,7 @@ struct WebViewContainer: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler {
         let appState: AppState
         weak var webView: WKWebView?
-        var rebuildUserScripts: ((Bool, Bool, Double) -> Void)?
+        var rebuildUserScripts: ((Bool, Bool, Double, Bool) -> Void)?
         var lastVoiceChatEnabled: Bool?
         private var popupWindows: [NSWindow] = []
         private var observations: [NSKeyValueObservation] = []
@@ -454,8 +511,8 @@ struct WebViewContainer: NSViewRepresentable {
             appState.onGoHome = { [weak webView] in
                 webView?.load(URLRequest(url: AppState.homeURL))
             }
-            appState.onAudioChanged = { [weak self] muted, volume in
-                self?.applyAudio(muted: muted, volume: volume)
+            appState.onAudioChanged = { [weak self] muted, volume, muteEmbedded in
+                self?.applyAudio(muted: muted, volume: volume, muteEmbedded: muteEmbedded)
             }
             appState.onClearSiteData = { [weak self] in
                 self?.clearSiteData()
@@ -497,13 +554,14 @@ struct WebViewContainer: NSViewRepresentable {
             ]
         }
 
-        private func applyAudio(muted: Bool, volume: Double) {
+        private func applyAudio(muted: Bool, volume: Double, muteEmbedded: Bool) {
             let clamped = min(max(volume, 0.0), 1.0)
-            rebuildUserScripts?(appState.voiceChatEnabled, muted, clamped)
+            rebuildUserScripts?(appState.voiceChatEnabled, muted, clamped, muteEmbedded)
             let js = String(
-                format: "window.__colonyDeskSetAudio && window.__colonyDeskSetAudio(%@, %.3f);",
+                format: "window.__colonyDeskSetAudio && window.__colonyDeskSetAudio(%@, %.3f, %@);",
                 muted ? "true" : "false",
-                clamped
+                clamped,
+                muteEmbedded ? "true" : "false"
             )
             webView?.evaluateJavaScript(js, completionHandler: nil)
             // Keep any in-app sign-in popup in sync with the same mute/volume state.
@@ -587,7 +645,7 @@ struct WebViewContainer: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            applyAudio(muted: appState.isMuted, volume: appState.volume)
+            applyAudio(muted: appState.isMuted, volume: appState.volume, muteEmbedded: appState.muteEmbeddedAudio)
             refreshTurnStateFromPage()
         }
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 — 2026-12-19
+## 1.0.0 — 2026-12-20
 
 ### Added
 
@@ -9,6 +9,8 @@
 - Liquid Glass toolbar with grouped cluster controls on macOS 26+.
 - Companion panel with session timer, scratchpad, volume, opacity, warm tint, zoom, hotkey recorder, and shortcut reference.
 - Corner PiP mode with Small / Medium / Large presets, Always on Top, native Full Screen, and Reset Window to Default Size.
+- **Reset Window to Default Size** (`⌥⌘0`) now uses half the monitor's width — widened when needed to keep Colonist's side navigation bar — in a 5:3 shape, centered on screen, leaving room for the Companion Panel when the display allows it. The separate Optimize Window for Screen action was merged into it.
+- **Mute Embedded Audio** toggle in the Companion Panel, on by default, keeping embedded frames silent while main-page audio stays on.
 - Global show/hide hotkey with a recorder for custom shortcuts.
 - Turn alerts with native notifications, Dock badge, and menu bar bell badge.
 - Menu bar extra whose menu mirrors the main controls.
@@ -21,10 +23,11 @@
 - Reorganized the menu bar to follow standard macOS placement; Reset Window to Default Size lives under View.
 - Stateful menu items now use native checkmarks; full-screen controls disable while a floating mode is active.
 - Sidebar labels raised to 11 pt, timer uses 26 pt rounded bold digits, and sidebar accent stays system blue.
-- Companion panel now slides over the page as a trailing overlay, so opening or closing it never resizes or reflows the game.
-- README opens directly with what ColonyDesk is, leads `What it does` with its native desktop features, and shows the overlay sidebar over an active game with scratchpad notes. Voice chat, Local Network, and audio docs updated.
+- Companion panel now physically grows the window horizontally beside the page, so the game area keeps its size instead of shrinking or being covered. On full screen, Corner PiP, or a screen too narrow for window plus panel, it falls back to sliding over the page.
+- README opens directly with what ColonyDesk is, leads `What it does` with its native desktop features, and shows the companion sidebar beside an active with-ads game with scratchpad notes. Voice chat, Local Network, and audio docs updated.
 
 ### Fixed
 
-- Audio mute and volume now propagate to every frame in the wrapped window, including ad iframes, so ad audio is silenced. Off-screen or hidden ad frames are muted and paused, including after window resizes.
+- Audio mute and volume now propagate to every frame in the wrapped window, including embedded frames. Embedded frames start muted.
+- Saved window size, position, and whether the Companion Panel is docked or slides over the page now restore reliably after relaunch.
 - Full-screen help text now names the floating mode that is blocking it.

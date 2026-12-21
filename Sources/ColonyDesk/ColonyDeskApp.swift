@@ -170,9 +170,7 @@ struct ColonyDeskApp: App {
                 Toggle("Companion Panel", isOn: Binding(
                     get: { appState.showSidebar },
                     set: { newValue in
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            appState.showSidebar = newValue
-                        }
+                        appState.setSidebarVisible(newValue)
                     }
                 ))
                 .keyboardShortcut("s", modifiers: [.command, .shift])

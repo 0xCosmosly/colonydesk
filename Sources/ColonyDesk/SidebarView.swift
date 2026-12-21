@@ -65,6 +65,7 @@ struct SidebarView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle("Always on Top", isOn: $appState.alwaysOnTop)
                         Toggle("Mute Audio", isOn: $appState.isMuted)
+                        Toggle("Mute Embedded Audio", isOn: $appState.muteEmbeddedAudio)
                         Toggle("Keep Active (No App Nap)", isOn: $appState.preventAppNap)
                         Toggle("Turn Alerts (Action Needed!)", isOn: $appState.turnAlertsEnabled)
                         Toggle("Enable Voice Chat", isOn: Binding(
@@ -243,7 +244,7 @@ struct SidebarView: View {
             }
             .padding(12)
         }
-        .frame(width: 280)
+        .frame(width: AppState.sidebarWidth)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(.blue)
         .onDisappear {

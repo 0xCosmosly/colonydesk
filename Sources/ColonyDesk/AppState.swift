@@ -32,8 +32,11 @@ enum PiPSizePreset: String, CaseIterable, Identifiable {
 @MainActor
 final class AppState: ObservableObject {
     static let homeURL = URL(string: "https://colonist.io/")!
-    /// The window size ColonyDesk uses on a fresh install (and when resetting the window).
+    /// Fallback scene size before the window attaches. Once attached, the actual
+    /// default is computed from the display: monitor aspect ratio at half size.
     static let defaultWindowSize = NSSize(width: 1200, height: 820)
+    /// Width of the companion panel. Opening it grows the window by this amount.
+    static let sidebarWidth: CGFloat = 280
     private static let defaultWindowMargin: CGFloat = 8
     private static let windowFrameAutosaveName = "ColonyDeskMainWindow"
 
@@ -44,11 +47,14 @@ final class AppState: ObservableObject {
         static let warmTint = "warmTint"
         static let isMuted = "isMuted"
         static let volume = "volume"
+        static let muteEmbeddedAudio = "muteEmbeddedAudio"
         static let preventAppNap = "preventAppNap"
         static let turnAlertsEnabled = "turnAlertsEnabled"
         static let voiceChatEnabled = "voiceChatEnabled"
         static let scratchpad = "scratchpad"
         static let showSidebar = "showSidebar"
+        static let sidebarUsesWindowSpace = "sidebarUsesWindowSpace"
+        static let sidebarOverlaysWindow = "sidebarOverlaysWindow"
         static let hotKeyShortcut = "hotKeyShortcut"
         static let pipSizePreset = "pipSizePreset"
     }
@@ -82,13 +88,20 @@ final class AppState: ObservableObject {
     @Published var isMuted: Bool {
         didSet {
             UserDefaults.standard.set(isMuted, forKey: Keys.isMuted)
-            onAudioChanged?(isMuted, volume)
+            onAudioChanged?(isMuted, volume, muteEmbeddedAudio)
         }
     }
     @Published var volume: Double {
         didSet {
             UserDefaults.standard.set(volume, forKey: Keys.volume)
-            onAudioChanged?(isMuted, volume)
+            onAudioChanged?(isMuted, volume, muteEmbeddedAudio)
+        }
+    }
+    /// Keeps embedded frames silent by default while main-page game audio stays on.
+    @Published var muteEmbeddedAudio: Bool {
+        didSet {
+            UserDefaults.standard.set(muteEmbeddedAudio, forKey: Keys.muteEmbeddedAudio)
+            onAudioChanged?(isMuted, volume, muteEmbeddedAudio)
         }
     }
     @Published var unreadAlertCount: Int = 0
@@ -126,9 +139,21 @@ final class AppState: ObservableObject {
             if turnAlertsEnabled { requestNotificationPermission() }
         }
     }
-    @Published var showSidebar: Bool {
+    @Published private(set) var showSidebar: Bool {
         didSet { UserDefaults.standard.set(showSidebar, forKey: Keys.showSidebar) }
     }
+    /// True only when the current screen has no room to grow the window by the
+    /// sidebar width; the panel then falls back to sliding over the page so the
+    /// play area keeps its size.
+    @Published private(set) var sidebarOverlaysWindow: Bool = false {
+        didSet {
+            guard oldValue != sidebarOverlaysWindow else { return }
+            UserDefaults.standard.set(sidebarOverlaysWindow, forKey: Keys.sidebarOverlaysWindow)
+        }
+    }
+    private var savedSidebarOverlaysWindowBeforePiP: Bool?
+    private var frameBeforeSidebarOpen: NSRect?
+    private var frameAfterSidebarOpen: NSRect?
     @Published var voiceChatEnabled: Bool {
         didSet { UserDefaults.standard.set(voiceChatEnabled, forKey: Keys.voiceChatEnabled) }
     }
@@ -143,12 +168,13 @@ final class AppState: ObservableObject {
 
     // Window & WebView hooks
     weak var mainWindow: NSWindow?
+    private weak var attachedWindow: NSWindow?
     var onOpenMainWindow: (() -> Void)?
     var onReload: (() -> Void)?
     var onGoBack: (() -> Void)?
     var onGoForward: (() -> Void)?
     var onGoHome: (() -> Void)?
-    var onAudioChanged: ((Bool, Double) -> Void)?
+    var onAudioChanged: ((Bool, Double, Bool) -> Void)?
     var onClearSiteData: (() -> Void)?
     var onHotKeyChanged: ((HotKeyShortcut) -> Void)?
     /// Asked to re-check the page's current "action needed" state when the app loses focus.
@@ -180,6 +206,7 @@ final class AppState: ObservableObject {
         self.warmTint = min(max(savedWarmTint, 0.0), 0.35)
         self.isMuted = d.bool(forKey: Keys.isMuted)
         self.volume = min(max(savedVolume, 0.0), 1.0)
+        self.muteEmbeddedAudio = d.object(forKey: Keys.muteEmbeddedAudio) as? Bool ?? true
         self.preventAppNap = d.object(forKey: Keys.preventAppNap) as? Bool ?? true
         self.turnAlertsEnabled = d.object(forKey: Keys.turnAlertsEnabled) as? Bool ?? true
         self.voiceChatEnabled = d.bool(forKey: Keys.voiceChatEnabled)
@@ -242,11 +269,176 @@ final class AppState: ObservableObject {
     func attachWindow(_ window: NSWindow) {
         guard window.identifier?.rawValue != "ColonyDeskPopupWindow",
               !(window is NSPanel) else { return }
+        guard attachedWindow !== window else { return }
+        attachedWindow = window
         self.mainWindow = window
         window.setFrameAutosaveName(Self.windowFrameAutosaveName)
         window.titlebarAppearsTransparent = false
         window.isReleasedWhenClosed = false
         applyWindowProperties()
+
+        // SwiftUI restores the scene frame around the time the view moves into
+        // the window. Apply the app's saved frame (or computed default) on the
+        // next run-loop turn so it wins over SwiftUI's initial placement.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, window === self.mainWindow else { return }
+            self.applyInitialWindowState(to: window)
+        }
+    }
+
+    private func applyInitialWindowState(to window: NSWindow) {
+        let savedWidth = Self.savedWindowFrameWidth()
+        let restoredSavedFrame = window.setFrameUsingName(Self.windowFrameAutosaveName)
+        sidebarOverlaysWindow = showSidebar && UserDefaults.standard.bool(forKey: Keys.sidebarOverlaysWindow)
+
+        if !restoredSavedFrame {
+            // Fresh install (or no saved frame yet): open at the same default
+            // screen-fit size that Reset Window to Default Size uses.
+            applyDefaultWindowFrame(to: window, animated: false)
+            return
+        }
+
+        // Older builds saved a frame where the sidebar slid over the page. Grow
+        // that saved frame once so the web view keeps its saved play width.
+        if showSidebar, !UserDefaults.standard.bool(forKey: Keys.sidebarUsesWindowSpace) {
+            if let screen = window.screen ?? NSScreen.main,
+               let expanded = expandedFrameForSidebar(from: window.frame, on: screen) {
+                frameBeforeSidebarOpen = window.frame
+                frameAfterSidebarOpen = expanded
+                sidebarOverlaysWindow = false
+                window.setFrame(expanded, display: true, animate: false)
+                window.saveFrame(usingName: Self.windowFrameAutosaveName)
+                UserDefaults.standard.set(true, forKey: Keys.sidebarUsesWindowSpace)
+            } else {
+                sidebarOverlaysWindow = true
+            }
+            return
+        }
+
+        guard showSidebar else { return }
+
+        if sidebarOverlaysWindow {
+            // The saved window was too narrow for the panel on the old screen.
+            // If this screen has room now, dock the panel beside the page.
+            if let screen = window.screen ?? NSScreen.main,
+               let expanded = expandedFrameForSidebar(from: window.frame, on: screen) {
+                sidebarOverlaysWindow = false
+                window.setFrame(expanded, display: true, animate: false)
+                window.saveFrame(usingName: Self.windowFrameAutosaveName)
+            }
+        } else if let savedWidth, let screen = window.screen ?? NSScreen.main,
+                  savedWidth > screen.visibleFrame.width + 0.5 {
+            // The screen got narrower since the docked frame was saved; slide the
+            // panel over the page instead of squeezing the play area.
+            sidebarOverlaysWindow = true
+        }
+    }
+
+    private static func savedWindowFrameWidth() -> CGFloat? {
+        guard let raw = UserDefaults.standard.string(
+            forKey: "NSWindow Frame \(windowFrameAutosaveName)"
+        ) else { return nil }
+        let parts = raw.split(separator: " ")
+        guard parts.count >= 4, let width = Double(parts[2]) else { return nil }
+        return CGFloat(width)
+    }
+
+    // MARK: - Companion panel window expansion
+
+    func setSidebarVisible(_ visible: Bool) {
+        guard visible != showSidebar else { return }
+        if visible {
+            openSidebar()
+        } else {
+            closeSidebar()
+        }
+    }
+
+    func toggleSidebar() {
+        setSidebarVisible(!showSidebar)
+    }
+
+    /// Returns a frame that keeps the current web-view area and adds the sidebar
+    /// width, staying on the current screen. Prefers growing right, then left,
+    /// then shifting horizontally if that makes room.
+    private func expandedFrameForSidebar(from frame: NSRect, on screen: NSScreen) -> NSRect? {
+        let visible = screen.visibleFrame
+        let needed = Self.sidebarWidth
+        let totalWidth = frame.width + needed
+        guard totalWidth <= visible.width + 0.5 else { return nil }
+
+        let grewRight = NSRect(x: frame.minX, y: frame.minY, width: totalWidth, height: frame.height)
+        if grewRight.maxX <= visible.maxX + 0.5 {
+            return grewRight
+        }
+
+        let grewLeft = NSRect(x: frame.maxX - totalWidth, y: frame.minY, width: totalWidth, height: frame.height)
+        if grewLeft.minX >= visible.minX - 0.5 {
+            return grewLeft
+        }
+
+        let shiftedX = min(max(frame.minX, visible.minX), visible.maxX - totalWidth)
+        return NSRect(x: shiftedX, y: frame.minY, width: totalWidth, height: frame.height)
+    }
+
+    private func openSidebar() {
+        let window = resolvedMainWindow()
+        if let window,
+           !isCompactPiP,
+           !window.styleMask.contains(.fullScreen),
+           let screen = window.screen ?? NSScreen.main,
+           let expanded = expandedFrameForSidebar(from: window.frame, on: screen) {
+            frameBeforeSidebarOpen = window.frame
+            frameAfterSidebarOpen = expanded
+            sidebarOverlaysWindow = false
+            showSidebar = true
+            UserDefaults.standard.set(true, forKey: Keys.sidebarUsesWindowSpace)
+            window.setFrame(expanded, display: true, animate: false)
+            window.saveFrame(usingName: Self.windowFrameAutosaveName)
+        } else {
+            // Full screen, Corner PiP, or a screen too narrow for window + panel:
+            // keep the play area size and slide the panel over the page.
+            frameBeforeSidebarOpen = nil
+            frameAfterSidebarOpen = nil
+            sidebarOverlaysWindow = true
+            showSidebar = true
+        }
+    }
+
+    private func closeSidebar() {
+        let window = resolvedMainWindow()
+        let wasOverlay = sidebarOverlaysWindow
+        let before = frameBeforeSidebarOpen
+        let after = frameAfterSidebarOpen
+        sidebarOverlaysWindow = false
+        showSidebar = false
+        frameBeforeSidebarOpen = nil
+        frameAfterSidebarOpen = nil
+
+        guard let window, !wasOverlay, !isCompactPiP, !window.styleMask.contains(.fullScreen) else { return }
+        let current = window.frame
+        let target: NSRect
+        if let before, let after,
+           abs(current.width - after.width) < 0.5,
+           abs(current.height - after.height) < 0.5,
+           abs(current.minX - after.minX) < 0.5,
+           abs(current.minY - after.minY) < 0.5 {
+            // Unchanged since opening: restore the exact frame before opening.
+            target = before
+        } else {
+            // The user resized or moved the window while the panel was open:
+            // remove the sidebar strip from the trailing edge so the web view
+            // keeps its current position and width.
+            let strip = after.map { $0.width - (before?.width ?? ($0.width - Self.sidebarWidth)) } ?? Self.sidebarWidth
+            target = NSRect(
+                x: current.minX,
+                y: current.minY,
+                width: max(current.width - strip, 480),
+                height: current.height
+            )
+        }
+        window.setFrame(target, display: true, animate: false)
+        window.saveFrame(usingName: Self.windowFrameAutosaveName)
     }
 
     func applyWindowProperties() {
@@ -454,7 +646,11 @@ final class AppState: ObservableObject {
             savedNormalFrame = window.frame
             savedAlwaysOnTopBeforePiP = alwaysOnTop
             savedShowSidebarBeforePiP = showSidebar
-            if showSidebar { showSidebar = false }
+            savedSidebarOverlaysWindowBeforePiP = sidebarOverlaysWindow
+            if showSidebar {
+                showSidebar = false
+                sidebarOverlaysWindow = false
+            }
             alwaysOnTop = true
             isCompactPiP = true
             applyCompactPiPFrame(animated: true)
@@ -471,22 +667,28 @@ final class AppState: ObservableObject {
         if let prevTop = savedAlwaysOnTopBeforePiP {
             alwaysOnTop = prevTop
         }
-        if let prevSidebar = savedShowSidebarBeforePiP {
-            showSidebar = prevSidebar
-        }
         if restoringPreviousFrame,
            let prevFrame = savedNormalFrame,
            let window = resolvedMainWindow() {
             window.setFrame(prevFrame, display: true, animate: true)
         }
+        if let prevSidebar = savedShowSidebarBeforePiP {
+            // The saved normal frame already included the sidebar's extra width
+            // when it was open, so restore visibility without resizing again.
+            showSidebar = prevSidebar
+            sidebarOverlaysWindow = prevSidebar && (savedSidebarOverlaysWindowBeforePiP ?? false)
+        }
         savedNormalFrame = nil
         savedAlwaysOnTopBeforePiP = nil
         savedShowSidebarBeforePiP = nil
+        savedSidebarOverlaysWindowBeforePiP = nil
     }
 
-    /// Returns the window to ColonyDesk's default size (1200×820), centered on the
-    /// screen it is currently on and clamped to that screen's visible area. Also
-    /// leaves Corner PiP and Full Screen first so the frame change sticks.
+    /// Fits and centers the window at ColonyDesk's default size: half the current
+    /// monitor's width and height, keeping the monitor's aspect ratio. Uses the
+    /// screen's usable area with a small margin and leaves room for the Companion
+    /// Panel when the display allows it. Also leaves Corner PiP and Full Screen
+    /// first so the frame change sticks.
     func resetWindowToDefaultSize() {
         guard let window = resolvedMainWindow() else { return }
         showWindow()
@@ -497,24 +699,7 @@ final class AppState: ObservableObject {
 
         if window.styleMask.contains(.fullScreen) {
             resetAfterFullScreenExit = true
-            if fullScreenExitObserver == nil {
-                fullScreenExitObserver = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didExitFullScreenNotification,
-                    object: window,
-                    queue: .main
-                ) { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.resetAfterFullScreenExit,
-                              let win = self.resolvedMainWindow() else { return }
-                        self.resetAfterFullScreenExit = false
-                        if let observer = self.fullScreenExitObserver {
-                            NotificationCenter.default.removeObserver(observer)
-                            self.fullScreenExitObserver = nil
-                        }
-                        self.applyDefaultWindowFrame(to: win, animated: true)
-                    }
-                }
-            }
+            installFullScreenExitObserverIfNeeded(for: window)
             window.toggleFullScreen(nil)
             return
         }
@@ -522,22 +707,57 @@ final class AppState: ObservableObject {
         applyDefaultWindowFrame(to: window, animated: true)
     }
 
+    private func installFullScreenExitObserverIfNeeded(for window: NSWindow) {
+        guard fullScreenExitObserver == nil else { return }
+        fullScreenExitObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let win = self.resolvedMainWindow() else { return }
+                let shouldReset = self.resetAfterFullScreenExit
+                self.resetAfterFullScreenExit = false
+                if let observer = self.fullScreenExitObserver {
+                    NotificationCenter.default.removeObserver(observer)
+                    self.fullScreenExitObserver = nil
+                }
+                if shouldReset {
+                    self.applyDefaultWindowFrame(to: win, animated: true)
+                }
+            }
+        }
+    }
+
     private func applyDefaultWindowFrame(to window: NSWindow, animated: Bool) {
         let screen = window.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let monitorFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let margin = Self.defaultWindowMargin
-        let maxWidth = max(visible.width - margin * 2, 480)
-        let maxHeight = max(visible.height - margin * 2, 340)
-        let size = NSSize(
-            width: min(Self.defaultWindowSize.width, maxWidth),
-            height: min(Self.defaultWindowSize.height, maxHeight)
+        let maxTotalWidth = max(visible.width - margin * 2, 480)
+        let maxTotalHeight = max(visible.height - margin * 2, 340)
+        let plannedFrame = WindowLayoutOptimizer.defaultFrameSize(
+            monitorWidth: monitorFrame.width,
+            monitorHeight: monitorFrame.height,
+            maxWindowWidth: maxTotalWidth,
+            maxWindowHeight: maxTotalHeight
         )
+
+        // If the panel is open and the planned window still fits beside it, give
+        // it real window space instead of keeping it as an overlay.
+        let fitsWithSidebar = plannedFrame.width + Self.sidebarWidth <= maxTotalWidth
+        let useSidebarSpace = showSidebar && fitsWithSidebar
+        sidebarOverlaysWindow = showSidebar && !fitsWithSidebar
+        let totalWidth = min(plannedFrame.width + (useSidebarSpace ? Self.sidebarWidth : 0), maxTotalWidth)
+        let totalHeight = min(plannedFrame.height, maxTotalHeight)
         let frame = NSRect(
-            x: round(visible.midX - size.width / 2),
-            y: round(visible.midY - size.height / 2),
-            width: size.width,
-            height: size.height
+            x: round(visible.midX - totalWidth / 2),
+            y: round(visible.midY - totalHeight / 2),
+            width: totalWidth,
+            height: totalHeight
         )
+        frameBeforeSidebarOpen = nil
+        frameAfterSidebarOpen = nil
         // A zoomed (green-button / title-bar double-click) window ignores a
         // regular resize until it is un-zoomed.
         if window.isZoomed {
@@ -545,6 +765,7 @@ final class AppState: ObservableObject {
         }
         window.setFrame(frame, display: true, animate: animated)
         window.saveFrame(usingName: Self.windowFrameAutosaveName)
+        UserDefaults.standard.set(true, forKey: Keys.sidebarUsesWindowSpace)
     }
 
     private func applyCompactPiPFrame(animated: Bool) {

@@ -160,9 +160,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleSidebar() {
-        withAnimation(.easeInOut(duration: 0.18)) {
-            appState.showSidebar.toggle()
-        }
+        appState.toggleSidebar()
     }
 
     @objc private func togglePreventAppNap() {

@@ -5,20 +5,34 @@ struct WindowAccessor: NSViewRepresentable {
     let onWindowReady: (NSWindow) -> Void
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                onWindowReady(window)
-            }
-        }
+        let view = WindowNotifyingView()
+        view.onWindowReady = onWindowReady
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window {
+        guard let view = nsView as? WindowNotifyingView else { return }
+        view.onWindowReady = onWindowReady
+        if let window = view.window {
+            DispatchQueue.main.async {
                 onWindowReady(window)
             }
+        }
+    }
+}
+
+/// Calls back as soon as the view is actually in a window, including when macOS
+/// restores the window after launch (where the old one-shot async check could
+/// run before the view had a window and never fire again).
+private final class WindowNotifyingView: NSView {
+    var onWindowReady: ((NSWindow) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window === window else { return }
+            self.onWindowReady?(window)
         }
     }
 }
@@ -27,54 +41,32 @@ struct ContentView: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            ZStack {
-                WebViewContainer(appState: appState)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        HStack(spacing: 0) {
+            webStage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if appState.warmTint > 0.001 {
-                    Color.orange
-                        .opacity(appState.warmTint)
-                        .allowsHitTesting(false)
-                        .blendMode(.multiply)
-                }
-
-                if appState.isLoading {
-                    VStack {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(8)
-                            .background(.ultraThinMaterial, in: Circle())
-                        Spacer()
-                    }
-                    .padding(.top, 12)
-                    .allowsHitTesting(false)
-                }
+            // Normal mode: the window grows by the panel width, so the web view
+            // keeps the same play area beside the panel.
+            if appState.showSidebar && !appState.sidebarOverlaysWindow {
+                sidebarPanel
+                    .frame(width: AppState.sidebarWidth)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // The companion panel slides over the page instead of taking width
-            // from the web view, so opening it never resizes the play area.
-            if appState.showSidebar {
-                SidebarView(appState: appState)
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color(nsColor: .separatorColor))
-                            .frame(width: 1)
-                    }
+        }
+        .overlay(alignment: .trailing) {
+            // Fallback for full screen, Corner PiP, or a screen too narrow to
+            // grow the window: slide over the page without resizing the web view.
+            if appState.showSidebar && appState.sidebarOverlaysWindow {
+                sidebarPanel
+                    .frame(width: AppState.sidebarWidth)
                     .shadow(color: .black.opacity(0.18), radius: 10, x: -4, y: 0)
-                    .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .animation(.easeInOut(duration: 0.18), value: appState.showSidebar)
         .background(
             WindowAccessor { window in
-                if appState.mainWindow !== window {
-                    appState.attachWindow(window)
-                }
+                appState.attachWindow(window)
             }
         )
         .navigationTitle(appState.pageTitle)
@@ -175,9 +167,7 @@ struct ContentView: View {
                 .accessibilityLabel(appState.alwaysOnTop ? "Unpin Window" : "Keep Always on Top")
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        appState.showSidebar.toggle()
-                    }
+                    appState.toggleSidebar()
                 } label: {
                     Image(systemName: "sidebar.right")
                 }
@@ -185,6 +175,45 @@ struct ContentView: View {
                 .accessibilityLabel("Toggle Companion Panel")
             }
         }
-        .frame(minWidth: 480, minHeight: 340)
+        .frame(
+            minWidth: 480 + (appState.showSidebar && !appState.sidebarOverlaysWindow ? AppState.sidebarWidth : 0),
+            minHeight: 340
+        )
+    }
+
+    private var webStage: some View {
+        ZStack {
+            WebViewContainer(appState: appState)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if appState.warmTint > 0.001 {
+                Color.orange
+                    .opacity(appState.warmTint)
+                    .allowsHitTesting(false)
+                    .blendMode(.multiply)
+            }
+
+            if appState.isLoading {
+                VStack {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Circle())
+                    Spacer()
+                }
+                .padding(.top, 12)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var sidebarPanel: some View {
+        SidebarView(appState: appState)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(width: 1)
+            }
     }
 }

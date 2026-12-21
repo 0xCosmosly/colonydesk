@@ -27,6 +27,83 @@ enum AdBlocker {
             window.adblockDetector = queue;
         } catch (_) {}
         window.adbDetector = window.adbDetector || { init: function() {}, alert: function() {} };
+
+        // Private build only: Colonist lays out the in-game canvas as if the two
+        // 165 px side-ad columns were visible. The wrapper hides those ads, so
+        // run Colonist's own resize layout through its ad-free page-width path
+        // (the same path used while fullscreen) whenever a game is on screen.
+        // This makes the canvas and HUD extend out and fill the window instead
+        // of leaving blank side columns. The fullscreen getter is only overridden
+        // during layout, so the page otherwise sees normal fullscreen state.
+        var isTopFrame = false;
+        try { isTopFrame = window.top === window; } catch (_) { isTopFrame = false; }
+        if (!isTopFrame) return;
+
+        var nativeFullscreenGetter = null;
+        try {
+            var fullscreenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement");
+            if (fullscreenDescriptor && fullscreenDescriptor.get) {
+                nativeFullscreenGetter = fullscreenDescriptor.get;
+            }
+        } catch (_) {}
+
+        var fullBleed = false;
+        var fullBleedOverrideInstalled = false;
+        try {
+            Object.defineProperty(document, "fullscreenElement", {
+                configurable: true,
+                get: function() {
+                    if (fullBleed) return document.documentElement;
+                    return nativeFullscreenGetter ? nativeFullscreenGetter.call(document) : null;
+                }
+            });
+            fullBleedOverrideInstalled = true;
+        } catch (_) {}
+        if (!fullBleedOverrideInstalled) return;
+
+        // Registered before any page script, so it switches layout mode before
+        // Colonist's own window resize handler runs.
+        window.addEventListener("resize", function() {
+            if (!document.getElementById("ui-game")) return;
+            fullBleed = true;
+            setTimeout(function() { fullBleed = false; }, 0);
+        });
+
+        var refittedGame = null;
+        function refitGameIfNeeded() {
+            var game = document.getElementById("ui-game");
+            if (!game) {
+                refittedGame = null;
+                return;
+            }
+            if (refittedGame === game) return;
+            refittedGame = game;
+            fullBleed = true;
+            try {
+                window.dispatchEvent(new Event("resize"));
+            } finally {
+                fullBleed = false;
+            }
+        }
+
+        var refitScheduled = false;
+        function scheduleRefitIfNeeded() {
+            if (refitScheduled) return;
+            var game = document.getElementById("ui-game");
+            if (!game || game === refittedGame) return;
+            refitScheduled = true;
+            setTimeout(function() {
+                refitScheduled = false;
+                refitGameIfNeeded();
+            }, 0);
+        }
+
+        if (document.documentElement) {
+            new MutationObserver(scheduleRefitIfNeeded).observe(document.documentElement, {
+                childList: true,
+                subtree: true
+            });
+        }
     })();
     """#
 
