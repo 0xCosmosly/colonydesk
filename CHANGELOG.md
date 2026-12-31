@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.1 — 2026-12-30
+
+### Added
+
+- Unit tests (`ColonyDeskTests`) covering URL policy checks, crash-reload backoff, audio hook parent validation, hotkey shortcut display and serialization, and window layout sizing.
+
+### Changed
+
+- Volume, Opacity, Warm Tint, and Zoom percentage labels in the Companion Panel now round to the nearest whole number instead of truncating.
+- In-app, auth, external link, and navigation scheme checks are now centralized in a shared `ColonyDeskURLPolicy` helper.
+
+### Fixed
+
+- External links, popups, and **Open in Default Browser** now only open `http` and `https` URLs, and navigation blocks disallowed schemes such as `file://` or custom app schemes.
+- Audio control messages from child frames now verify they come from the parent frame, and turn-monitor messages are restricted to the main frame.
+- Repeated WebContent process crashes now pause automatic reloads after 3 crashes within 60 seconds; manual reload and completed page loads reset the counter.
+- Re-registering the global show/hide hotkey now keeps the previous working shortcut if the new shortcut cannot be registered.
+
 ## 1.0.0 — 2026-12-20
 
 ### Added
