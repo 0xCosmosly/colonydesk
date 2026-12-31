@@ -925,6 +925,7 @@ final class AppState: ObservableObject {
     }
 
     func openInDefaultBrowser() {
+        guard ColonyDeskURLPolicy.isExternalWebURL(currentURL) else { return }
         NSWorkspace.shared.open(currentURL)
     }
 }

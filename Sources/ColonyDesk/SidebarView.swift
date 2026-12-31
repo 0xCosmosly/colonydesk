@@ -88,7 +88,7 @@ struct SidebarView: View {
                             HStack {
                                 Text("Volume")
                                 Spacer()
-                                Text(appState.isMuted ? "Muted" : "\(Int(appState.volume * 100))%")
+                                Text(appState.isMuted ? "Muted" : "\(Int((appState.volume * 100).rounded()))%")
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -102,7 +102,7 @@ struct SidebarView: View {
                             HStack {
                                 Text("Opacity")
                                 Spacer()
-                                Text("\(Int(appState.windowOpacity * 100))%")
+                                Text("\(Int((appState.windowOpacity * 100).rounded()))%")
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -115,7 +115,7 @@ struct SidebarView: View {
                             HStack {
                                 Text("Warm Tint")
                                 Spacer()
-                                Text("\(Int((appState.warmTint / 0.35) * 100))%")
+                                Text("\(Int(((appState.warmTint / 0.35) * 100).rounded()))%")
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -128,7 +128,7 @@ struct SidebarView: View {
                             HStack {
                                 Text("Zoom")
                                 Spacer()
-                                Button("\(Int(appState.zoomLevel * 100))%") {
+                                Button("\(Int((appState.zoomLevel * 100).rounded()))%") {
                                     appState.resetZoom()
                                 }
                                 .buttonStyle(.plain)

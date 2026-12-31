@@ -116,13 +116,15 @@ struct HotKeyShortcut: Codable, Equatable {
 final class HotKeyManager {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
+    private var activeHotKeyID: UInt32 = 0
+    private var nextHotKeyID: UInt32 = 1
     private let onTrigger: @MainActor () -> Void
 
     // Signature 'CDSK' = 0x4344534B
     private static let hotKeySignature: OSType = 0x4344534B
-    private static let hotKeyID: UInt32 = 1
 
     private static var sharedCallback: (@MainActor () -> Void)?
+    private static var sharedActiveHotKeyID: UInt32 = 0
 
     init(onTrigger: @escaping @MainActor () -> Void) {
         self.onTrigger = onTrigger
@@ -133,11 +135,8 @@ final class HotKeyManager {
         unregister()
     }
 
-    /// Registers the given shortcut globally. Returns `false` when the system
-    /// rejects it (for example, if another app already owns the same combination).
-    @discardableResult
-    func register(_ shortcut: HotKeyShortcut = .default) -> Bool {
-        unregister()
+    private func ensureEventHandlerInstalled() -> Bool {
+        if eventHandlerRef != nil { return true }
 
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -158,7 +157,7 @@ final class HotKeyManager {
             )
             if status == noErr,
                hotKeyID.signature == HotKeyManager.hotKeySignature,
-               hotKeyID.id == HotKeyManager.hotKeyID {
+               hotKeyID.id == HotKeyManager.sharedActiveHotKeyID {
                 Task { @MainActor in
                     HotKeyManager.sharedCallback?()
                 }
@@ -167,7 +166,7 @@ final class HotKeyManager {
             return OSStatus(eventNotHandledErr)
         }
 
-        InstallEventHandler(
+        let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
             handler,
             1,
@@ -175,21 +174,47 @@ final class HotKeyManager {
             nil,
             &eventHandlerRef
         )
+        guard installStatus == noErr else {
+            eventHandlerRef = nil
+            return false
+        }
+        return true
+    }
 
+    /// Registers the given shortcut globally without dropping an existing working
+    /// hotkey if the new registration fails. Returns `false` when the system
+    /// rejects it (for example, if another app already owns the same combination).
+    @discardableResult
+    func register(_ shortcut: HotKeyShortcut = .default) -> Bool {
+        guard ensureEventHandlerInstalled() else { return false }
+
+        let candidateID = nextHotKeyID
+        nextHotKeyID = nextHotKeyID == UInt32.max ? 1 : nextHotKeyID + 1
         let hotKeyID = EventHotKeyID(
             signature: Self.hotKeySignature,
-            id: Self.hotKeyID
+            id: candidateID
         )
 
+        var newRef: EventHotKeyRef?
         let status = RegisterEventHotKey(
             shortcut.keyCode,
             shortcut.modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
-            &hotKeyRef
+            &newRef
         )
-        return status == noErr
+        guard status == noErr, let newRef else {
+            return false
+        }
+
+        if let oldRef = hotKeyRef {
+            UnregisterEventHotKey(oldRef)
+        }
+        hotKeyRef = newRef
+        activeHotKeyID = candidateID
+        Self.sharedActiveHotKeyID = candidateID
+        return true
     }
 
     func unregister() {
@@ -197,6 +222,8 @@ final class HotKeyManager {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
         }
+        activeHotKeyID = 0
+        Self.sharedActiveHotKeyID = 0
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
             eventHandlerRef = nil

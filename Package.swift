@@ -20,6 +20,11 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("Carbon")
             ]
+        ),
+        .testTarget(
+            name: "ColonyDeskTests",
+            dependencies: ["ColonyDesk"],
+            path: "Tests/ColonyDeskTests"
         )
     ]
 )

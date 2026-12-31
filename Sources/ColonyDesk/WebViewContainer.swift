@@ -326,6 +326,7 @@ struct WebViewContainer: NSViewRepresentable {
                 var data = event.data;
                 if (!data || typeof data !== "object") return;
                 if (data.__colonyDeskAudio === "state") {
+                    if (isTopFrame || event.source !== window.parent) return;
                     window.__colonyDeskMuted = !!data.muted;
                     window.__colonyDeskVolume = clampVolume(data.volume);
                     if (typeof data.muteEmbedded === "boolean") {
@@ -336,6 +337,7 @@ struct WebViewContainer: NSViewRepresentable {
                     broadcastState();
                     sendFrameVisibility();
                 } else if (data.__colonyDeskAudio === "visibility") {
+                    if (isTopFrame || event.source !== window.parent) return;
                     setFrameHidden(!!data.hidden);
                 } else if (data.__colonyDeskAudio === "hello") {
                     var matched = false;
@@ -475,22 +477,7 @@ struct WebViewContainer: NSViewRepresentable {
         var lastVoiceChatEnabled: Bool?
         private var popupWindows: [NSWindow] = []
         private var observations: [NSKeyValueObservation] = []
-
-        private static let allowedInAppHostSuffixes = [
-            "colonist.io",
-            "challenges.cloudflare.com",
-            "cloudflare.com"
-        ]
-
-        private static let authHostSuffixes = [
-            "accounts.google.com",
-            "google.com",
-            "gstatic.com",
-            "appleid.apple.com",
-            "discord.com",
-            "facebook.com",
-            "firebaseapp.com"
-        ]
+        private var reloadBackoff = ReloadBackoff()
 
         init(appState: AppState) {
             self.appState = appState
@@ -499,7 +486,8 @@ struct WebViewContainer: NSViewRepresentable {
         func attach(_ webView: WKWebView) {
             self.webView = webView
 
-            appState.onReload = { [weak webView] in
+            appState.onReload = { [weak self, weak webView] in
+                self?.reloadBackoff.reset()
                 webView?.reload()
             }
             appState.onGoBack = { [weak webView] in
@@ -594,20 +582,11 @@ struct WebViewContainer: NSViewRepresentable {
         }
 
         private func isInAppURL(_ url: URL) -> Bool {
-            guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
-                return url.scheme?.lowercased() == "about"
-            }
-            guard let host = url.host?.lowercased() else { return false }
-            return Self.allowedInAppHostSuffixes.contains { suffix in
-                host == suffix || host.hasSuffix(".\(suffix)")
-            }
+            ColonyDeskURLPolicy.isInAppURL(url)
         }
 
         private func isAuthURL(_ url: URL) -> Bool {
-            guard let host = url.host?.lowercased() else { return false }
-            return Self.authHostSuffixes.contains { suffix in
-                host == suffix || host.hasSuffix(".\(suffix)")
-            }
+            ColonyDeskURLPolicy.isAuthURL(url)
         }
 
         // MARK: - WKNavigationDelegate
@@ -636,15 +615,18 @@ struct WebViewContainer: NSViewRepresentable {
 
             // Any other external link clicked by the user opens in the default browser
             if navigationAction.navigationType == .linkActivated {
-                NSWorkspace.shared.open(url)
+                if ColonyDeskURLPolicy.isExternalWebURL(url) {
+                    NSWorkspace.shared.open(url)
+                }
                 decisionHandler(.cancel)
                 return
             }
 
-            decisionHandler(.allow)
+            decisionHandler(ColonyDeskURLPolicy.isAllowedNavigationScheme(url) ? .allow : .cancel)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            reloadBackoff.reset()
             applyAudio(muted: appState.isMuted, volume: appState.volume, muteEmbedded: appState.muteEmbeddedAudio)
             refreshTurnStateFromPage()
         }
@@ -652,7 +634,8 @@ struct WebViewContainer: NSViewRepresentable {
         // MARK: - Turn monitor messages
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == WebViewContainer.turnMessageName,
+            guard message.frameInfo.isMainFrame,
+                  message.name == WebViewContainer.turnMessageName,
                   let body = message.body as? [String: Any] else { return }
             let needed = body["actionNeeded"] as? Bool ?? false
             let reason = body["reason"] as? String ?? ""
@@ -678,6 +661,10 @@ struct WebViewContainer: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard reloadBackoff.shouldReload() else {
+                NSLog("[ColonyDesk] WebContent terminated repeatedly; pausing auto-reload.")
+                return
+            }
             webView.reload()
         }
 
@@ -692,7 +679,9 @@ struct WebViewContainer: NSViewRepresentable {
                !isInAppURL(url),
                !isAuthURL(url),
                url.scheme?.lowercased() != "about" {
-                NSWorkspace.shared.open(url)
+                if ColonyDeskURLPolicy.isExternalWebURL(url) {
+                    NSWorkspace.shared.open(url)
+                }
                 return nil
             }
 
@@ -782,6 +771,75 @@ struct WebViewContainer: NSViewRepresentable {
                 completionHandler(nil)
             }
         }
+    }
+}
+
+/// URL validation helpers shared by navigation, popups, and "Open in Default Browser".
+enum ColonyDeskURLPolicy {
+    static let allowedInAppHostSuffixes = [
+        "colonist.io",
+        "challenges.cloudflare.com",
+        "cloudflare.com"
+    ]
+
+    static let authHostSuffixes = [
+        "accounts.google.com",
+        "google.com",
+        "gstatic.com",
+        "appleid.apple.com",
+        "discord.com",
+        "facebook.com",
+        "firebaseapp.com"
+    ]
+
+    static func isExternalWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    static func isAllowedNavigationScheme(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https" || scheme == "about"
+    }
+
+    static func isInAppURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return url.scheme?.lowercased() == "about"
+        }
+        guard let host = url.host?.lowercased() else { return false }
+        return allowedInAppHostSuffixes.contains { suffix in
+            host == suffix || host.hasSuffix(".\(suffix)")
+        }
+    }
+
+    static func isAuthURL(_ url: URL) -> Bool {
+        guard isExternalWebURL(url), let host = url.host?.lowercased() else { return false }
+        return authHostSuffixes.contains { suffix in
+            host == suffix || host.hasSuffix(".\(suffix)")
+        }
+    }
+}
+
+/// Limits automatic reloads after repeated WebContent process crashes.
+struct ReloadBackoff {
+    let maxTerminations: Int
+    let window: TimeInterval
+    private var timestamps: [Date] = []
+
+    init(maxTerminations: Int = 3, window: TimeInterval = 60) {
+        self.maxTerminations = maxTerminations
+        self.window = window
+    }
+
+    mutating func shouldReload(at now: Date = Date()) -> Bool {
+        timestamps = timestamps.filter { now.timeIntervalSince($0) < window }
+        guard timestamps.count < maxTerminations else { return false }
+        timestamps.append(now)
+        return true
+    }
+
+    mutating func reset() {
+        timestamps.removeAll()
     }
 }
 
